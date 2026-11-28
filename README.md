@@ -14,12 +14,9 @@ npx kiro-history
 
 </div>
 
-<!--
-📸 Add a screenshot or GIF here to showcase the UI, e.g.:
 <div align="center">
-  <img src="assets/screenshot.png" alt="Kiro History UI" width="900" />
+  <img src="assets/demo.gif" alt="Kiro History demo: run npx kiro-history and browse Kiro CLI conversations in the browser" width="900" />
 </div>
--->
 
 ## ✨ Features
 
