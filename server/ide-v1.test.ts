@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
-import { createIdeV1Reader, resolveIdeV1WorkspaceDirs, readCliV3SessionPaths, countIdeV1Sessions } from './ide-v1.js';
+import { createIdeV1Reader, resolveIdeV1WorkspaceDirs, readCliV3SessionPaths, countIdeV1Sessions, classifyIdeV1Session } from './ide-v1.js';
 
 let tempDir: string;
 
@@ -823,5 +823,60 @@ describe('Kiro CLI 3.x sessions', () => {
     const reader = createIdeV1Reader([ws], undefined, { cliIndexDir: join(tempDir, 'none') });
     const [conv] = reader.getConversations();
     expect(conv.messages.map(m => m.content)).toEqual(['q', 'the answer']);
+  });
+});
+
+// ── classifyIdeV1Session ────────────────────────────────────────────
+// Rules (maintainer's, issue #29): cli/<id>.history -> CLI; nonInteractive ->
+// CLI; policyPreset -> IDE; otherwise IDE.
+
+describe('classifyIdeV1Session', () => {
+  const meta = (kiro?: Record<string, unknown>) => ({
+    id: 'sess_x', createdAt: '2026-12-01T00:00:00Z', lastModifiedAt: '2026-12-01T00:00:00Z',
+    ...(kiro ? { _meta: { kiro } } : {}),
+  });
+
+  function cliDirWith(...historyIds: string[]): string {
+    const dir = join(tempDir, 'cli');
+    mkdirSync(dir, { recursive: true });
+    for (const id of historyIds) writeFileSync(join(dir, `${id}.history`), 'a prompt\n');
+    return dir;
+  }
+
+  it('is CLI when cli/<id>.history exists', () => {
+    expect(classifyIdeV1Session('sess_x', meta(), cliDirWith('sess_x'))).toBe('cli');
+  });
+
+  it('is CLI when _meta.kiro.nonInteractive is true and there is no .history file', () => {
+    expect(classifyIdeV1Session('sess_x', meta({ nonInteractive: true }), cliDirWith())).toBe('cli');
+  });
+
+  it('is IDE when only policyPreset is set', () => {
+    expect(classifyIdeV1Session('sess_x', meta({ policyPreset: ['edit-workspace'] }), cliDirWith())).toBe('ide');
+  });
+
+  it('is IDE when there is no _meta at all (migrated pre-v1.0 sessions)', () => {
+    expect(classifyIdeV1Session('sess_x', meta(), cliDirWith())).toBe('ide');
+  });
+
+  it('is IDE when the cli directory does not exist', () => {
+    expect(classifyIdeV1Session('sess_x', meta({ policyPreset: ['edit-workspace'] }), join(tempDir, 'missing'))).toBe('ide');
+  });
+
+  it('a .history file beats policyPreset', () => {
+    expect(classifyIdeV1Session('sess_x', meta({ policyPreset: ['edit-workspace'] }), cliDirWith('sess_x'))).toBe('cli');
+  });
+
+  it('nonInteractive beats policyPreset', () => {
+    expect(classifyIdeV1Session('sess_x', meta({ nonInteractive: true, policyPreset: ['edit-workspace'] }), cliDirWith())).toBe('cli');
+  });
+
+  it('only nonInteractive === true counts', () => {
+    expect(classifyIdeV1Session('sess_x', meta({ nonInteractive: false }), cliDirWith())).toBe('ide');
+    expect(classifyIdeV1Session('sess_x', meta({ nonInteractive: 'true' }), cliDirWith())).toBe('ide');
+  });
+
+  it('ignores .history files of other sessions', () => {
+    expect(classifyIdeV1Session('sess_x', meta(), cliDirWith('sess_other'))).toBe('ide');
   });
 });
