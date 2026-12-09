@@ -104,7 +104,7 @@ kiro-history --source ide ~/path/to/kiro.kiroagent
 
 ## 🔧 How It Works
 
-**Kiro CLI** saves conversations to a local SQLite database, flat-file sessions in `~/.kiro/sessions/cli/` (2.x), or per-workspace session folders in `~/.kiro/sessions/` (3.x — the same format as Kiro IDE, told apart using the CLI's `~/.kiro/session-index/`). **Kiro IDE** stores them as JSON files — both the original pre-v1.0 format and the current v1.0 JSONL format. This tool reads from all sources and displays your chat history in a clean, browsable format.
+**Kiro CLI** saves conversations to a local SQLite database, flat-file sessions in `~/.kiro/sessions/cli/` (2.x), or per-workspace session folders in `~/.kiro/sessions/` (3.x — the same format as Kiro IDE, told apart by a `<session-id>.history` file in `~/.kiro/sessions/cli/` or `_meta.kiro.nonInteractive` in `session.json`; anything else is treated as an IDE session). **Kiro IDE** stores them as JSON files — both the original pre-v1.0 format and the current v1.0 JSONL format. This tool reads from all sources and displays your chat history in a clean, browsable format.
 
 ### Default Paths
 
