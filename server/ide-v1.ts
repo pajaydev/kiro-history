@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync, existsSync } from 'fs';
-import { basename, join } from 'path';
+import { join } from 'path';
 import { homedir } from 'os';
 import type { ParsedConversation, ConversationMessage, ToolUse, TurnMetadata } from './types.js';
 
@@ -90,59 +90,14 @@ export function resolveIdeV1WorkspaceDirs(basePath?: string): string[] {
 }
 
 /**
- * Kiro CLI 3.x writes its sessions in the same format and under the same
- * ~/.kiro/sessions/<workspace-hash>/ directories as Kiro IDE. Only the CLI
- * records them in ~/.kiro/session-index/<workspace-hash>.jsonl, so that index
- * is what tells the two apart.
- */
-export function resolveCliV3IndexPath(): string {
-  return join(homedir(), '.kiro', 'session-index');
-}
-
-/**
- * Returns the set of `<workspace-hash>/<session-id>` paths that belong to
- * Kiro CLI 3.x, replaying the index's add/remove operations in order.
- */
-export function readCliV3SessionPaths(indexDir: string = resolveCliV3IndexPath()): Set<string> {
-  const paths = new Set<string>();
-  let files: string[];
-  try {
-    files = readdirSync(indexDir).filter(f => f.endsWith('.jsonl'));
-  } catch {
-    return paths;
-  }
-  for (const file of files) {
-    let lines: string[];
-    try {
-      lines = readFileSync(join(indexDir, file), 'utf-8').split('\n');
-    } catch {
-      continue;
-    }
-    for (const line of lines) {
-      if (!line.trim()) continue;
-      try {
-        const entry = JSON.parse(line) as { op?: string; sessionPath?: string };
-        if (typeof entry.sessionPath !== 'string') continue;
-        if (entry.op === 'add') paths.add(entry.sessionPath);
-        else if (entry.op === 'remove') paths.delete(entry.sessionPath);
-      } catch {
-        // skip malformed lines
-      }
-    }
-  }
-  return paths;
-}
-
-/**
  * Counts the session directories under ~/.kiro/sessions/ that belong to Kiro
- * IDE and to Kiro CLI 3.x, without parsing them. Used at startup to decide
- * which sources exist.
+ * IDE and to Kiro CLI 3.x, without parsing their transcripts. Used at startup
+ * to decide which sources exist.
  */
 export function countIdeV1Sessions(
   basePath?: string,
-  indexDir?: string,
+  cliDir?: string,
 ): { ide: number; cli: number } {
-  const cliPaths = readCliV3SessionPaths(indexDir);
   const counts = { ide: 0, cli: 0 };
   for (const wsDir of resolveIdeV1WorkspaceDirs(basePath)) {
     let entries: string[];
@@ -152,9 +107,13 @@ export function countIdeV1Sessions(
       continue;
     }
     for (const sessionId of entries) {
-      if (!existsSync(join(wsDir, sessionId, 'session.json'))) continue;
-      if (cliPaths.has(`${basename(wsDir)}/${sessionId}`)) counts.cli++;
-      else counts.ide++;
+      let meta: IdeV1SessionMeta;
+      try {
+        meta = JSON.parse(readFileSync(join(wsDir, sessionId, 'session.json'), 'utf-8'));
+      } catch {
+        continue;
+      }
+      counts[classifyIdeV1Session(sessionId, meta, cliDir)]++;
     }
   }
   return counts;
@@ -324,7 +283,7 @@ function parseIdeV1Messages(jsonlPath: string, modelId?: string): ConversationMe
 export function createIdeV1Reader(
   workspaceDirs: string[],
   basePath?: string,
-  options: { kind?: IdeV1ReaderKind; cliIndexDir?: string } = {},
+  options: { kind?: IdeV1ReaderKind; cliDir?: string } = {},
 ): IdeV1Reader {
   const kind = options.kind ?? 'ide';
   // Mutable so refresh() can replace it with a freshly-scanned list.
@@ -339,9 +298,6 @@ export function createIdeV1Reader(
     getConversations(): ParsedConversation[] {
       // Re-resolve first so newly-created workspace dirs are included.
       refresh();
-      // Re-read each time so sessions the CLI creates later are classified.
-      const cliPaths = readCliV3SessionPaths(options.cliIndexDir);
-
       const conversations: ParsedConversation[] = [];
 
       for (const wsDir of currentWorkspaceDirs) {
@@ -357,8 +313,6 @@ export function createIdeV1Reader(
         }
 
         for (const sessionId of sessionDirs) {
-          const isCli = cliPaths.has(`${basename(wsDir)}/${sessionId}`);
-          if (isCli !== (kind === 'cli')) continue;
           const sessionDir = join(wsDir, sessionId);
           const metaPath = join(sessionDir, 'session.json');
           const jsonlPath = join(sessionDir, 'messages.jsonl');
@@ -371,6 +325,10 @@ export function createIdeV1Reader(
           } catch {
             continue;
           }
+
+          // Classified on every read, so sessions the CLI creates later and
+          // its .history files are picked up without a restart.
+          if (classifyIdeV1Session(sessionId, meta, options.cliDir) !== kind) continue;
 
           const messages = parseIdeV1Messages(jsonlPath, meta.modelId);
           if (messages.length === 0) continue;
