@@ -91,8 +91,8 @@ export function resolveIdeV1WorkspaceDirs(basePath?: string): string[] {
 
 /**
  * Counts the session directories under ~/.kiro/sessions/ that belong to Kiro
- * IDE and to Kiro CLI 3.x, without parsing their transcripts. Used at startup
- * to decide which sources exist.
+ * IDE v1.x and to Kiro CLI 3.x, without parsing their transcripts. Used at
+ * startup to decide which sources exist.
  */
 export function countIdeV1Sessions(
   basePath?: string,
@@ -124,7 +124,7 @@ export type IdeV1ReaderKind = 'ide' | 'cli';
 
 /**
  * Decides whether a session in ~/.kiro/sessions/<workspace-hash>/ was written
- * by Kiro CLI 3.x or by Kiro IDE. Both write the same format into the same
+ * by Kiro CLI 3.x or by Kiro IDE v1.x. Both write the same format into the same
  * directories and both add the session to ~/.kiro/session-index/, so the index
  * cannot tell them apart. In order:
  *
