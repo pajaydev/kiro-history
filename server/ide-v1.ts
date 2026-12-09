@@ -16,6 +16,14 @@ interface IdeV1SessionMeta {
   modelId?: string;
   status?: string;
   description?: string;
+  /** Per-client settings. Kiro IDE and Kiro CLI 3.x write different keys here. */
+  _meta?: {
+    kiro?: {
+      nonInteractive?: boolean;
+      policyPreset?: unknown;
+      [key: string]: unknown;
+    };
+  };
 }
 
 // ── messages.jsonl payload types ────────────────────────────────────
@@ -154,6 +162,32 @@ export function countIdeV1Sessions(
 
 /** Which sessions a reader returns: IDE sessions, or Kiro CLI 3.x sessions. */
 export type IdeV1ReaderKind = 'ide' | 'cli';
+
+/**
+ * Decides whether a session in ~/.kiro/sessions/<workspace-hash>/ was written
+ * by Kiro CLI 3.x or by Kiro IDE. Both write the same format into the same
+ * directories and both add the session to ~/.kiro/session-index/, so the index
+ * cannot tell them apart. In order:
+ *
+ * 1. `<cliDir>/<session-id>.history` exists: CLI. The CLI keeps a prompt
+ *    history file next to its v2 flat files; the IDE never writes one.
+ * 2. `_meta.kiro.nonInteractive` is true: CLI (a non-interactive CLI run).
+ * 3. `_meta.kiro.policyPreset` is set: IDE.
+ * 4. Anything else: IDE. A wrong IDE guess only costs a missing resume
+ *    command, while a wrong CLI guess shows a resume command that cannot work.
+ *
+ * Rule 3 gives the same answer as rule 4; it is listed so the order of the
+ * checks reads as the full decision table.
+ */
+export function classifyIdeV1Session(
+  sessionId: string,
+  meta: IdeV1SessionMeta,
+  cliDir: string = join(homedir(), '.kiro', 'sessions', 'cli'),
+): IdeV1ReaderKind {
+  if (existsSync(join(cliDir, `${sessionId}.history`))) return 'cli';
+  if (meta._meta?.kiro?.nonInteractive === true) return 'cli';
+  return 'ide';
+}
 
 // ── JSONL parser ────────────────────────────────────────────────────
 
