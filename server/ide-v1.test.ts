@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
-import { createIdeV1Reader, resolveIdeV1WorkspaceDirs, readCliV3SessionPaths, countIdeV1Sessions } from './ide-v1.js';
+import { createIdeV1Reader, resolveIdeV1WorkspaceDirs, countIdeV1Sessions, classifyIdeV1Session } from './ide-v1.js';
 
 let tempDir: string;
 
@@ -745,70 +745,74 @@ describe('base-path watcher: workspace-set change detection', () => {
 
 // ── Kiro CLI 3.x sessions ───────────────────────────────────────────
 // CLI 3.x writes the same format into the same ~/.kiro/sessions/<hash>/
-// directories as the IDE, and lists its own sessions in
-// ~/.kiro/session-index/<hash>.jsonl.
+// directories as the IDE. Both add the session to ~/.kiro/session-index/, so
+// sessions are told apart by classifyIdeV1Session (see its tests above).
 
 describe('Kiro CLI 3.x sessions', () => {
   function setup() {
     const base = join(tempDir, 'sessions');
-    const indexDir = join(tempDir, 'session-index');
+    const cliDir = join(tempDir, 'cli');
     const ws = join(base, 'abc123');
-    mkdirSync(indexDir, { recursive: true });
-    writeIdeSession(ws, 'sess_cli', { id: 'sess_cli', createdAt: '2026-11-28T00:00:00Z', lastModifiedAt: '2026-11-28T00:00:02Z' },
+    mkdirSync(cliDir, { recursive: true });
+    writeIdeSession(ws, 'sess_cli', { id: 'sess_cli', createdAt: '2026-11-28T00:00:00Z', lastModifiedAt: '2026-11-28T00:00:02Z',
+      _meta: { kiro: { executionTarget: { kind: 'local' } } } },
       [userEntry('from cli'), assistantEntry('cli reply')]);
-    writeIdeSession(ws, 'sess_ide', { id: 'sess_ide', createdAt: '2026-11-28T00:00:00Z', lastModifiedAt: '2026-11-28T00:00:01Z' },
+    writeIdeSession(ws, 'sess_ide', { id: 'sess_ide', createdAt: '2026-11-28T00:00:00Z', lastModifiedAt: '2026-11-28T00:00:01Z',
+      _meta: { kiro: { policyPreset: ['edit-workspace'], shellType: 'bash' } } },
       [userEntry('from ide'), assistantEntry('ide reply')]);
-    writeFileSync(join(indexDir, 'abc123.jsonl'),
-      JSON.stringify({ op: 'add', sessionPath: 'abc123/sess_cli', at: 1 }) + '\n');
-    return { base, indexDir, ws };
+    writeFileSync(join(cliDir, 'sess_cli.history'), 'from cli\n');
+    return { base, cliDir, ws };
   }
 
-  it('readCliV3SessionPaths replays add and remove operations', () => {
-    const indexDir = join(tempDir, 'session-index');
-    mkdirSync(indexDir);
-    writeFileSync(join(indexDir, 'h.jsonl'), [
-      JSON.stringify({ op: 'add', sessionPath: 'h/sess_a' }),
-      JSON.stringify({ op: 'add', sessionPath: 'h/sess_b' }),
-      'not json',
-      JSON.stringify({ op: 'remove', sessionPath: 'h/sess_a' }),
-    ].join('\n'));
-    expect([...readCliV3SessionPaths(indexDir)]).toEqual(['h/sess_b']);
-  });
-
-  it('readCliV3SessionPaths returns empty when the index is missing', () => {
-    expect(readCliV3SessionPaths(join(tempDir, 'missing')).size).toBe(0);
-  });
-
-  it('the IDE reader excludes indexed CLI sessions', () => {
-    const { base, indexDir, ws } = setup();
-    const reader = createIdeV1Reader([ws], base, { kind: 'ide', cliIndexDir: indexDir });
+  it('the IDE reader excludes CLI sessions', () => {
+    const { base, cliDir, ws } = setup();
+    const reader = createIdeV1Reader([ws], base, { kind: 'ide', cliDir });
     const convs = reader.getConversations();
     expect(convs.map(c => c.conversationId)).toEqual(['sess_ide']);
     expect(convs[0].resumeId).toBeUndefined();
   });
 
-  it('the CLI reader returns only indexed sessions, with a resume id', () => {
-    const { base, indexDir, ws } = setup();
-    const reader = createIdeV1Reader([ws], base, { kind: 'cli', cliIndexDir: indexDir });
+  it('the CLI reader returns only CLI sessions, with a resume id', () => {
+    const { base, cliDir, ws } = setup();
+    const reader = createIdeV1Reader([ws], base, { kind: 'cli', cliDir });
     const convs = reader.getConversations();
     expect(convs.map(c => c.conversationId)).toEqual(['sess_cli']);
     expect(convs[0].resumeId).toBe('sess_cli');
   });
 
-  it('picks up sessions added to the index after the reader was created', () => {
-    const { base, indexDir, ws } = setup();
-    const reader = createIdeV1Reader([ws], base, { kind: 'cli', cliIndexDir: indexDir });
-    expect(reader.getConversations()).toHaveLength(1);
+  it('REGRESSION (#29): an IDE session is not listed as CLI just because the session index has it', () => {
+    const { base, cliDir, ws } = setup();
+    const indexDir = join(tempDir, 'session-index');
+    mkdirSync(indexDir);
     writeFileSync(join(indexDir, 'abc123.jsonl'), [
       JSON.stringify({ op: 'add', sessionPath: 'abc123/sess_cli' }),
       JSON.stringify({ op: 'add', sessionPath: 'abc123/sess_ide' }),
     ].join('\n'));
+    const cli = createIdeV1Reader([ws], base, { kind: 'cli', cliDir }).getConversations();
+    expect(cli.map(c => c.conversationId)).toEqual(['sess_cli']);
+  });
+
+  it('picks up a .history file that appears after the reader was created', () => {
+    const { base, cliDir, ws } = setup();
+    const reader = createIdeV1Reader([ws], base, { kind: 'cli', cliDir });
+    expect(reader.getConversations()).toHaveLength(1);
+    writeFileSync(join(cliDir, 'sess_ide.history'), 'from ide\n');
     expect(reader.getConversations()).toHaveLength(2);
   });
 
+  it('a session with no _meta (migrated pre-v1.0) stays under IDE', () => {
+    const { base, cliDir, ws } = setup();
+    writeIdeSession(ws, 'sess_old', { id: 'sess_old', createdAt: '2026-08-01T00:00:00Z', lastModifiedAt: '2026-08-01T00:00:01Z' },
+      [userEntry('old'), assistantEntry('old reply')]);
+    const ide = createIdeV1Reader([ws], base, { kind: 'ide', cliDir }).getConversations();
+    expect(ide.map(c => c.conversationId)).toContain('sess_old');
+    const cli = createIdeV1Reader([ws], base, { kind: 'cli', cliDir }).getConversations();
+    expect(cli.map(c => c.conversationId)).not.toContain('sess_old');
+  });
+
   it('countIdeV1Sessions splits sessions between IDE and CLI', () => {
-    const { base, indexDir } = setup();
-    expect(countIdeV1Sessions(base, indexDir)).toEqual({ ide: 1, cli: 1 });
+    const { base, cliDir } = setup();
+    expect(countIdeV1Sessions(base, cliDir)).toEqual({ ide: 1, cli: 1 });
   });
 
   it('ignores Reasoning entries so thinking never replaces the reply', () => {
@@ -820,8 +824,63 @@ describe('Kiro CLI 3.x sessions', () => {
     });
     writeIdeSession(ws, 'sess_r', { id: 'sess_r', createdAt: '2026-11-28T00:00:00Z', lastModifiedAt: '2026-11-28T00:00:01Z' },
       [userEntry('q'), turnStartEntry(), entry('Say', 'the answer'), entry('Reasoning', 'my private thoughts'), turnEndEntry()]);
-    const reader = createIdeV1Reader([ws], undefined, { cliIndexDir: join(tempDir, 'none') });
+    const reader = createIdeV1Reader([ws], undefined, { cliDir: join(tempDir, 'none') });
     const [conv] = reader.getConversations();
     expect(conv.messages.map(m => m.content)).toEqual(['q', 'the answer']);
+  });
+});
+
+// ── classifyIdeV1Session ────────────────────────────────────────────
+// Rules (maintainer's, issue #29): cli/<id>.history -> CLI; nonInteractive ->
+// CLI; policyPreset -> IDE; otherwise IDE.
+
+describe('classifyIdeV1Session', () => {
+  const meta = (kiro?: Record<string, unknown>) => ({
+    id: 'sess_x', createdAt: '2026-12-01T00:00:00Z', lastModifiedAt: '2026-12-01T00:00:00Z',
+    ...(kiro ? { _meta: { kiro } } : {}),
+  });
+
+  function cliDirWith(...historyIds: string[]): string {
+    const dir = join(tempDir, 'cli');
+    mkdirSync(dir, { recursive: true });
+    for (const id of historyIds) writeFileSync(join(dir, `${id}.history`), 'a prompt\n');
+    return dir;
+  }
+
+  it('is CLI when cli/<id>.history exists', () => {
+    expect(classifyIdeV1Session('sess_x', meta(), cliDirWith('sess_x'))).toBe('cli');
+  });
+
+  it('is CLI when _meta.kiro.nonInteractive is true and there is no .history file', () => {
+    expect(classifyIdeV1Session('sess_x', meta({ nonInteractive: true }), cliDirWith())).toBe('cli');
+  });
+
+  it('is IDE when only policyPreset is set', () => {
+    expect(classifyIdeV1Session('sess_x', meta({ policyPreset: ['edit-workspace'] }), cliDirWith())).toBe('ide');
+  });
+
+  it('is IDE when there is no _meta at all (migrated pre-v1.0 sessions)', () => {
+    expect(classifyIdeV1Session('sess_x', meta(), cliDirWith())).toBe('ide');
+  });
+
+  it('is IDE when the cli directory does not exist', () => {
+    expect(classifyIdeV1Session('sess_x', meta({ policyPreset: ['edit-workspace'] }), join(tempDir, 'missing'))).toBe('ide');
+  });
+
+  it('a .history file beats policyPreset', () => {
+    expect(classifyIdeV1Session('sess_x', meta({ policyPreset: ['edit-workspace'] }), cliDirWith('sess_x'))).toBe('cli');
+  });
+
+  it('nonInteractive beats policyPreset', () => {
+    expect(classifyIdeV1Session('sess_x', meta({ nonInteractive: true, policyPreset: ['edit-workspace'] }), cliDirWith())).toBe('cli');
+  });
+
+  it('only nonInteractive === true counts', () => {
+    expect(classifyIdeV1Session('sess_x', meta({ nonInteractive: false }), cliDirWith())).toBe('ide');
+    expect(classifyIdeV1Session('sess_x', meta({ nonInteractive: 'true' }), cliDirWith())).toBe('ide');
+  });
+
+  it('ignores .history files of other sessions', () => {
+    expect(classifyIdeV1Session('sess_x', meta(), cliDirWith('sess_other'))).toBe('ide');
   });
 });
